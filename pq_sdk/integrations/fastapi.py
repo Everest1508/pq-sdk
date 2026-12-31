@@ -40,6 +40,8 @@ class FastAPIMiddleware(BaseHTTPMiddleware):
                 base_url=settings.get("base_url", "http://localhost:8000"),
                 timeout=settings.get("timeout", 5),
                 async_send=settings.get("async_send", True),
+                environment=settings.get("environment", ""),
+                version=settings.get("version", ""),
             )
         else:
             raise ValueError("Provide either 'client' or 'settings' to FastAPIMiddleware")

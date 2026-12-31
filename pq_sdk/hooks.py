@@ -1,6 +1,4 @@
 import functools
-import os
-import signal
 import sys
 import threading
 import traceback
@@ -43,12 +41,15 @@ def auto_capture(client, **defaults):
 
 
 def install_hook(client, **defaults):
-    """Install hooks that capture ALL unhandled exceptions.
+    """Install hooks that capture unhandled exceptions.
 
-    Covers three scenarios:
+    Covers two scenarios:
       1. sys.excepthook — main thread unhandled exceptions
       2. threading.excepthook — exceptions in background threads
-      3. signal handlers — fatal signals (SIGSEGV, SIGABRT, etc.)
+
+    Fatal signals such as SIGSEGV are left alone. Python cannot handle them:
+    with a handler the process hangs for ever instead of ending.
+    Ctrl + C and sys.exit() are not errors and are not reported.
 
     Call once at app startup. Sends to PQ Platform, then falls through
     to the default handler (prints traceback, re-raises, etc.).
@@ -62,7 +63,7 @@ def install_hook(client, **defaults):
     original_excepthook = sys.excepthook
 
     def pq_excepthook(exc_type, exc_value, exc_tb):
-        if exc_type is not None:
+        if exc_type is not None and issubclass(exc_type, Exception):
             stacktrace = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
             client.capture_error(
                 message=str(exc_value)[:1000],
@@ -80,7 +81,7 @@ def install_hook(client, **defaults):
         original_thread_hook = threading.excepthook
 
         def pq_thread_hook(args):
-            if args.exc_type is not None:
+            if args.exc_type is not None and issubclass(args.exc_type, Exception):
                 stacktrace = "".join(
                     traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)
                 )
@@ -97,35 +98,3 @@ def install_hook(client, **defaults):
             return original_thread_hook(args)
 
         threading.excepthook = pq_thread_hook
-
-    # ── 3. Fatal signal handler ───────────────────────────────────
-    # Best-effort: send one last report before the process dies.
-    # Only works on the main thread, and only for synchronous signals.
-    _original_sigsegv = signal.getsignal(signal.SIGSEGV)
-    _original_sigabrt = signal.getsignal(signal.SIGABRT)
-
-    def _fatal_handler(signum, frame):
-        sig_name = signal.Signals(signum).name
-        client.capture_error(
-            message=f"Fatal signal: {sig_name} (process exiting)",
-            error_type="FatalSignal",
-            stacktrace=traceback.format_stack(frame) if frame else "",
-            extra={"signal": sig_name, "pid": os.getpid()},
-            **defaults,
-        )
-        # Re-raise with original handler so default behavior (core dump / abort) still happens
-        if signum == signal.SIGSEGV:
-            signal.signal(signal.SIGSEGV, signal.SIG_DFL)
-            os.kill(os.getpid(), signal.SIGSEGV)
-        elif signum == signal.SIGABRT:
-            signal.signal(signal.SIGABRT, signal.SIG_DFL)
-            os.kill(os.getpid(), signal.SIGABRT)
-
-    try:
-        signal.signal(signal.SIGSEGV, _fatal_handler)
-    except (OSError, ValueError):
-        pass  # can't set on non-main thread or Windows
-    try:
-        signal.signal(signal.SIGABRT, _fatal_handler)
-    except (OSError, ValueError):
-        pass

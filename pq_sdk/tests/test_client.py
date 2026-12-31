@@ -1,4 +1,5 @@
 import json
+import time
 from unittest.mock import MagicMock, patch
 
 from pq_sdk.client import PQClient
@@ -90,3 +91,48 @@ class TestPQClient:
         client = PQClient(api_key="key", base_url="http://localhost", async_send=True)
         assert client._executor is not None
         client._shutdown()
+
+
+class TestReports:
+    """What the platform would refuse, or what must not get there."""
+
+    def sent(self, call, **options):
+        client = PQClient(api_key="k", base_url="http://localhost", async_send=False, **options)
+        with patch.object(client, "_post") as post:
+            call(client)
+        return post.call_args[0][1]
+
+    def test_capture_exception_takes_the_exception(self):
+        try:
+            raise ValueError("given")
+        except ValueError as exc:
+            data = self.sent(lambda c: c.capture_exception(exc))
+        assert (data["message"], data["error_type"]) == ("given", "ValueError")
+        assert "raise ValueError" in data["stacktrace"]
+
+    def test_error_without_text(self):
+        assert self.sent(lambda c: c.capture_exception(KeyError()))["message"] == "KeyError"
+
+    def test_defaults_and_limits(self):
+        options = {"environment": "staging", "version": "1.2"}
+        data = self.sent(lambda c: c.capture_error("x", page="https://a/" + "b" * 600 + "?token=SECRET", user_ref=7), **options)
+        assert (data["environment"], data["version"], data["user_ref"]) == ("staging", "1.2", "7")
+        assert len(data["page"]) == 500
+        assert "SECRET" not in str(data)
+        assert self.sent(lambda c: c.capture_error("x", environment="dev"), **options)["environment"] == "dev"
+
+    def test_a_refused_report_is_logged_once(self, caplog):
+        client = PQClient(api_key="k", base_url="http://127.0.0.1:9", async_send=False, timeout=1)
+        assert client.capture_error("x", extra={"any": object()}) is None
+        assert client.capture_error("x") is None
+        assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+
+    def test_flush_waits(self):
+        done = []
+        client = PQClient(api_key="k", base_url="http://localhost")
+        with patch.object(client, "_post", lambda *a: (time.sleep(0.2), done.append(1))):
+            client.capture_error("x")
+            client.flush()
+        assert done == [1]
+        assert not client._pending
+

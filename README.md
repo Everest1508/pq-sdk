@@ -31,8 +31,8 @@ pq.capture_error(message="Something broke", error_type="ValueError")
 # Report a caught exception
 try:
     1 / 0
-except Exception:
-    pq.capture_exception()
+except Exception as exc:
+    pq.capture_exception(exc)   # or without exc: the current one
 
 # Submit feedback
 pq.send_feedback(rating=5, comment="Great product!")
@@ -123,6 +123,12 @@ FlaskIntegration(app, pq)
 | `base_url`    | `http://localhost:8000`       | Your PQ Platform URL                 |
 | `timeout`     | `5`                          | HTTP timeout in seconds              |
 | `async_send`  | `True`                       | Send reports in background threads   |
+| `environment` | (platform: `production`)     | Goes with every error report         |
+| `version`     | (none)                       | A version that exists on the product |
+
+In Django they are the same names inside `PQ_SDK`.
+
+What follows the `?` of an address is never sent, because tokens live there. A report that the platform refuses is logged once as a warning by the logger `pq_sdk`. `pq.flush()` waits until everything has been sent.
 
 ## Development
 

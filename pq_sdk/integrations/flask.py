@@ -1,4 +1,4 @@
-from flask import Flask, request
+from flask import Flask, g, request
 from werkzeug.exceptions import HTTPException
 
 from pq_sdk.client import PQClient
@@ -40,6 +40,8 @@ class FlaskIntegration:
                 base_url=settings.get("base_url", "http://localhost:8000"),
                 timeout=settings.get("timeout", 5),
                 async_send=settings.get("async_send", True),
+                environment=settings.get("environment", ""),
+                version=settings.get("version", ""),
             )
         else:
             raise ValueError("Provide either 'client' or 'settings' to FlaskIntegration")
@@ -55,22 +57,26 @@ class FlaskIntegration:
             install_hook(self.client)
             FlaskIntegration._hook_installed = True
 
-        @app.teardown_request
-        def _pq_teardown(exc):
-            if exc is not None and not isinstance(exc, HTTPException):
-                # Only capture real exceptions, not HTTP errors (4xx/5xx are handled by Flask)
-                self.client.capture_exception(
-                    page=str(request.url) if request else "unknown",
-                    extra={"method": request.method if request else "unknown"},
-                )
-
+        # after_request runs before teardown_request, and only teardown knows the exception.
+        # So the status waits, and one failed request makes one report.
         @app.after_request
         def _pq_after_request(response):
-            if response.status_code >= 500:
-                self.client.capture_error(
-                    message=f"{request.method} {request.path} returned {response.status_code}",
-                    error_type="ServerError",
-                    page=str(request.url),
-                    extra={"status_code": response.status_code},
-                )
+            g._pq_status = response.status_code
             return response
+
+        @app.teardown_request
+        def _pq_teardown(exc):
+            status = g.pop("_pq_status", 0)
+            if exc is not None and not isinstance(exc, HTTPException):
+                self.client.capture_exception(
+                    exc,
+                    page=request.base_url,
+                    extra={"method": request.method, "path": request.path},
+                )
+            elif status >= 500:
+                self.client.capture_error(
+                    message=f"{request.method} {request.path} returned {status}",
+                    error_type="ServerError",
+                    page=request.base_url,
+                    extra={"status_code": status},
+                )
